@@ -1,0 +1,1047 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>PENUMBRA</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0d0914;color:#fff4e8;
+    font-family:"Avenir Next","Century Gothic",Futura,system-ui,sans-serif;user-select:none;-webkit-user-select:none;touch-action:none}
+  #stage{position:absolute;left:50%;top:50%;width:960px;height:540px;transform-origin:0 0;overflow:hidden}
+  canvas{display:block;width:960px;height:540px}
+  .screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    background:rgba(16,9,26,.66);backdrop-filter:blur(3px)}
+  .hidden{display:none}
+  h1{margin:0;font-weight:300;font-size:68px;letter-spacing:.42em;padding-left:.42em;
+    text-shadow:10px 8px 0 #000,0 0 30px rgba(255,200,150,.45)}
+  p{margin:16px 0 0;opacity:.75;letter-spacing:.18em;font-size:13px}
+  button{font:inherit;color:inherit;cursor:pointer;background:transparent;border:1px solid rgba(255,244,232,.6)}
+  .big{margin-top:26px;padding:11px 40px;letter-spacing:.3em;font-size:15px}
+  .big+.big{margin-top:10px}
+  .big:hover{background:#fff4e8;color:#1a1026}
+  #mute{position:absolute;right:14px;bottom:10px;padding:4px 10px;font-size:11px;letter-spacing:.2em;opacity:.7;background:rgba(0,0,0,.35)}
+  #touch{display:none}
+  #touch button{position:fixed;bottom:16px;width:62px;height:62px;border-radius:50%;font-size:20px;background:rgba(0,0,0,.4);touch-action:none}
+  @media (pointer:coarse){#touch.on{display:block}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="960" height="540"></canvas>
+  <div id="title" class="screen">
+    <h1>PENUMBRA</h1>
+    <p>A FALSE BODY</p>
+    <button class="big" id="play">PLAY</button>
+    <button class="big hidden" id="cont"></button>
+    <p>MOVE ← → / A D &nbsp;·&nbsp; JUMP SPACE &nbsp;·&nbsp; BOLT J / Z / F / CLICK</p>
+    <p>RESTART R &nbsp;·&nbsp; MUTE M</p>
+    <p id="record"></p>
+  </div>
+  <div id="victory" class="screen hidden">
+    <h1>DUSK</h1>
+    <p>THE ECLIPSE HAS PASSED</p>
+    <p id="stats"></p>
+    <button class="big" id="again">PLAY AGAIN</button>
+  </div>
+  <button id="mute">SOUND ON</button>
+</div>
+<div id="touch">
+  <button data-k="left" style="left:14px">◀</button>
+  <button data-k="right" style="left:86px">▶</button>
+  <button data-k="fire" style="right:90px">●</button>
+  <button data-k="jump" style="right:18px">▲</button>
+</div>
+
+<script>
+"use strict";
+//<SIM>
+/* ══════════ SIMULATION: physics, rules and level data. No DOM, so a solver can run it. ══════════ */
+const W = 960, H = 540, DT = 1 / 120;
+const PHYS = { speed: 260, accelGround: 2600, accelAir: 1900, gravity: 1800, fallMult: 1.25,
+               cutMult: 2.3, jumpV: 620, maxFall: 900, coyote: 0.14, buffer: 0.18 };
+// Jump budget: apex about 106 px, level-ground airtime about 0.65 s (about 170 px of travel).
+
+// Shadow shapes (real hitboxes). The white body is always the square S.
+const SHAPES = { S: [28, 28],   // high sun: compact
+                 W: [72, 16],   // low sun: wide and flat
+                 T: [16, 54] }; // under / diagonal sun: tall and narrow
+const WARN = 1.5;               // warning before a gate swings the sun
+const sun = (ox, oy, shape) => ({ o: [ox, oy], s: shape });   // o = shadow position minus body position
+
+/* LEVELS. Rects are [x,y,w,h] in real-world space.
+   suns: presets (index 0 is the start). gates: [x, sunIndex], crystals: {x,y,sun}.
+   movers: {r, d:[dx,dy], p: period}. spikes: [x,y,w,h, -1 for ceiling]. shade: [x,w].
+   eyes: {x,y,p: seconds between shots, ph}. door: [x,y] */
+const LEVELS = [
+  { name: "Noon", width: 1280, spawn: [90, 440],
+    suns: [sun(80,0,"S"), sun(-120,0,"S"), sun(50,-90,"S")], gates: [[300,1],[760,2]],
+    solids: [[0,440,190,100], [345,440,160,100], [650,372,100,22], [880,440,130,100], [1140,372,140,22]],
+    spikes: [[412,428,26,12], [938,428,26,12]], door: [1222,320] },
+
+  { name: "Long Shadow", width: 1340, spawn: [120, 440],
+    suns: [sun(70,0,"S"), sun(150,0,"W"), sun(-70,-80,"T")], gates: [[170,1],[800,2]],
+    solids: [[0,440,200,26], [426,440,138,26],
+             [564,440,120,26], [564,250,110,170],                    // crawlway, 20 px high
+             [684,440,340,26], [1050,440,290,26],                    // floor with a 26 px slit
+             [880,530,360,12]],                                      // chamber under the slit
+    spikes: [], door: [1140,478] },
+
+  { name: "Double Cross", width: 1500, spawn: [160, 440],
+    suns: [sun(110,0,"S"), sun(-130,0,"S"), sun(80,-70,"S")], gates: [[640,1],[980,2]],
+    solids: [[0,440,430,100], [580,440,270,100], [820,250,30,190],  // the wall no jump can clear
+             [850,440,250,100], [1220,372,110,22], [1400,350,100,22]],
+    spikes: [[330,428,26,12]], shade: [[320,150], [880,170]], door: [1442,298] },
+
+  { name: "Mirrors", width: 1280, spawn: [110, 440],
+    suns: [sun(60,0,"S"), sun(130,0,"W"), sun(-80,-60,"T"), sun(-90,0,"S")], gates: [[540,3]],
+    crystals: [{x:150,y:350,sun:1}, {x:930,y:310,sun:2}],
+    solids: [[0,440,210,26], [436,440,400,26], [862,440,190,26],     // slit at 836..862
+             [640,530,420,12], [1052,250,30,216]],
+    spikes: [[640,428,40,12]], door: [720,478] },
+
+  { name: "Watchers", width: 1520, spawn: [90, 440],
+    suns: [sun(130,0,"S"), sun(-120,0,"W"), sun(60,-90,"S")], gates: [[560,1],[1010,2]],
+    solids: [[0,440,230,100], [560,420,190,22], [990,420,170,22], [1420,330,100,22]],
+    movers: [{r:[320,430,100,18], d:[100,0], p:3}, {r:[1260,400,90,18], d:[0,-60], p:3}],
+    spikes: [[655,408,26,12], [1080,408,24,12]],
+    eyes: [{x:720,y:110,p:3.4,ph:1.0}, {x:1220,y:100,p:3.2,ph:0.2}], door: [1462,278] },
+
+  { name: "Penumbra", width: 1760, spawn: [60, 440],
+    suns: [sun(100,0,"S"), sun(150,0,"W"), sun(-110,-50,"S"), sun(70,-80,"T"), sun(-60,0,"S")],
+    gates: [[90,1],[560,2],[1100,3]],
+    crystals: [{x:1330,y:250,sun:4}],
+    solids: [[0,440,180,100], [396,440,214,100], [720,370,90,22], [920,340,90,22],
+             [1070,440,190,100], [1190,250,24,130],                  // wall with a 50 px crawl under it
+             [1370,440,70,100], [1690,340,70,22]],
+    movers: [{r:[1480,420,90,18], d:[80,-50], p:3}],
+    spikes: [[500,428,30,12], [1120,428,28,12], [1260,528,110,12]],
+    shade: [[800,230]], eyes: [{x:640,y:90,p:3.3,ph:0}, {x:1520,y:110,p:3.1,ph:1.2}], door: [1710,288] },
+
+  { name: "The Eclipse", width: 960, spawn: [180, 450], boss: { hp: 21 },
+    suns: [sun(110,0,"S"), sun(-150,0,"W"), sun(90,-70,"T"), sun(-120,0,"S"), sun(130,-50,"W")], gates: [],
+    solids: [[0,450,370,90], [590,450,370,90], [110,350,130,18], [720,350,130,18]],
+    movers: [{r:[360,370,130,18], d:[110,0], p:5}],
+    spikes: [[370,528,220,12]] }
+];
+const DOOR_W = 34, DOOR_H = 52;
+for (const L of LEVELS) for (const k of ["movers","spikes","shade","eyes","crystals","gates"]) L[k] = L[k] || [];
+
+const overlap = (ax,ay,aw,ah, bx,by,bw,bh) => ax < bx+bw && ax+aw > bx && ay < by+bh && ay+ah > by;
+const approach = (v,t,d) => v < t ? Math.min(v+d, t) : Math.max(v-d, t);
+function circleRect(cx,cy,r, x,y,w,h) {
+  const dx = cx - Math.max(x, Math.min(cx, x+w)), dy = cy - Math.max(y, Math.min(cy, y+h));
+  return dx*dx + dy*dy < r*r;
+}
+const moverPos = (m,t) => {            // smooth back-and-forth
+  const k = (1 - Math.cos(t / m.p * Math.PI * 2)) / 2;
+  return [m.r[0] + m.d[0]*k, m.r[1] + m.d[1]*k, m.r[2], m.r[3]];
+};
+const solidsAt = (L,t) => L.movers.length ? L.solids.concat(L.movers.map(m => moverPos(m,t))) : L.solids;
+
+/* (cx, by) is the bottom-centre of whatever is REAL right now: the shadow in light, the body in shade. */
+function newState(L) {
+  return { cx: L.spawn[0], by: L.spawn[1], vx: 0, vy: 0, ground: true, coyote: 0, buffer: 0, jumping: false,
+    t: 0, sun: 0, shape: "S", gate: 0, pending: null, shaded: false, dark: false, face: 1, cool: 0,
+    bolts: [], shots: [], eyes: L.eyes.map(e => ({ t: e.ph, stun: 0, ax: 0, ay: 0 })),
+    crys: L.crystals.map(() => 0), boss: L.boss ? newBoss(L) : null };
+}
+const newBoss = L => ({ hp: L.boss.hp, x: 480, y: 105, clock: 0, cycle: 0, sunNext: 1, beam: null, eclipse: 0, warnDark: 0 });
+function cloneState(s) {
+  return { ...s, pending: s.pending && { ...s.pending }, bolts: s.bolts.map(o => ({...o})),
+    shots: s.shots.map(o => ({...o})), eyes: s.eyes.map(o => ({...o})), crys: s.crys.slice(),
+    boss: s.boss && { ...s.boss, beam: s.boss.beam && { ...s.boss.beam } } };
+}
+const rectOf = s => { const [w,h] = SHAPES[s.shape]; return [s.cx - w/2, s.by - h, w, h]; };
+const offsetOf = (L,s) => L.suns[s.sun].o;
+// where the white body is, whether or not it is currently real
+const bodyOf = (L,s) => s.shaded ? [s.cx, s.by] : [s.cx - offsetOf(L,s)[0], s.by - offsetOf(L,s)[1]];
+
+const fits = (solids, x,y,w,h) => !solids.some(r => overlap(x,y,w,h, ...r));
+// Change shadow shape only where it fits (nudging if needed); otherwise retry next tick.
+function tryMorph(s, solids, shape) {
+  const [w,h] = SHAPES[shape];
+  for (const dy of [0,-4,-12,-20,-28,-38]) for (const dx of [0,-6,6,-12,12,-18,18,-24,24]) {
+    if (fits(solids, s.cx+dx-w/2, s.by+dy-h, w, h)) { s.cx += dx; s.by += dy; s.shape = shape; return true; }
+  }
+  return false;
+}
+// After a light/shade flip, lift the collider out of any solid it landed in.
+function unstick(s, solids) {
+  for (let i = 0; i < 4; i++) {
+    const r = rectOf(s), hit = solids.find(q => overlap(...r, ...q));
+    if (!hit) return;
+    s.by = hit[1];
+  }
+}
+
+/* distance a ray travels before a solid stops it */
+function rayLength(solids, x,y, a) {
+  const c = Math.cos(a), n = Math.sin(a);
+  for (let d = 30; d < 900; d += 8) {
+    const px = x + c*d, py = y + n*d;
+    if (solids.some(([rx,ry,rw,rh]) => px > rx && px < rx+rw && py > ry && py < ry+rh)) return d;
+  }
+  return 900;
+}
+
+const eyeOpen = b => b.clock >= 2.2;   // the Eye is shut while it drags the sun
+/* ── Boss: a fixed 6.5 s cycle. 0.0 grab warning · 1.5 sun swings · 2.2 beam aim · 3.2 beam sweep · orbs ── */
+function stepBoss(L, s, solids, ev) {
+  const b = s.boss, prev = b.clock, phase = b.hp > 14 ? 1 : b.hp > 7 ? 2 : 3;
+  b.clock += DT;
+  const at = t => prev < t && b.clock >= t;
+  b.x = 480 + Math.sin(s.t * 0.7) * 210; b.y = 105 + Math.sin(s.t * 1.9) * 14;
+  const body = bodyOf(L,s), tx = body[0], ty = body[1] - 14;   // the body IS the real target when dark
+  if (at(0.01)) { s.pending = { sun: b.sunNext, t: WARN }; b.sunNext = (b.sunNext + 1) % L.suns.length; ev.push({type:"warn"}); }
+  if (at(2.2)) { b.beam = { a: Math.atan2(ty-b.y, tx-b.x), dir: b.cycle % 2 ? -1 : 1, t: 0 }; ev.push({type:"aim"}); }
+  if (b.beam) {
+    const m = b.beam; m.t += DT;
+    if (m.t >= 1.0) {
+      const k = (m.t - 1.0) / 0.8, a = m.a + m.dir * (k - 0.5) * 0.6;
+      if (m.t - DT < 1.0) ev.push({type:"beam"});
+      const len = rayLength(solids, b.x, b.y, a), [x,y,w,h] = rectOf(s);
+      for (let d = 40; d < len; d += 6)
+        if (circleRect(b.x + Math.cos(a)*d, b.y + Math.sin(a)*d, 5, x+2,y+2,w-4,h-4)) { ev.push({type:"die"}); break; }
+      m.ang = a; m.len = len;
+      if (k >= 1) b.beam = null;
+    }
+  }
+  const orbTimes = phase === 1 ? [5.0] : phase === 2 ? [4.6, 5.4] : [4.4, 5.0, 5.6];
+  for (const t of orbTimes) if (at(t)) {
+    const a = Math.atan2(ty-b.y, tx-b.x);
+    s.shots.push({ x: b.x, y: b.y, vx: Math.cos(a)*140, vy: Math.sin(a)*140, life: 5, home: 1 });
+    ev.push({type:"orb"});
+  }
+  // total darkness every other cycle
+  if (b.cycle % 2 === 1) {
+    if (at(1.8)) { b.warnDark = 1.5; ev.push({type:"warn"}); }
+    if (at(3.3)) { s.dark = true; b.eclipse = 2.8; }
+  }
+  if (b.warnDark > 0) b.warnDark -= DT;
+  if (b.eclipse > 0) { b.eclipse -= DT; if (b.eclipse <= 0) s.dark = false; }
+  if (b.clock >= 6.5) { b.clock = 0; b.cycle++; }
+}
+
+/* One tick. input: {left,right,jumpPressed,jumpHeld,fire,aim}. Returns events. */
+function step(L, s, input) {
+  const ev = [];
+  const t0 = s.t; s.t += DT;
+  // ride moving platforms
+  if (s.ground) for (const m of L.movers) {
+    const a = moverPos(m,t0), [w] = SHAPES[s.shape];
+    if (Math.abs(s.by - a[1]) < 0.5 && s.cx + w/2 > a[0] && s.cx - w/2 < a[0]+a[2]) {
+      const c = moverPos(m,s.t); s.cx += c[0]-a[0]; s.by += c[1]-a[1]; break;
+    }
+  }
+  const solids = solidsAt(L, s.t);
+
+  // sun gates: warn first, then swing
+  if (s.gate < L.gates.length && s.cx >= L.gates[s.gate][0]) {
+    s.pending = { sun: L.gates[s.gate][1], t: WARN }; s.gate++; ev.push({type:"warn"});
+  }
+  if (s.pending && (s.pending.t -= DT) <= 0) { s.sun = s.pending.sun; s.pending = null; ev.push({type:"shift"}); }
+  const want = s.shaded ? "S" : L.suns[s.sun].s;
+  if (s.shape !== want) tryMorph(s, solids, want);
+
+  // movement, coyote time, jump buffering
+  const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  if (dir) s.face = dir;
+  s.vx = approach(s.vx, dir*PHYS.speed, (s.ground ? PHYS.accelGround : PHYS.accelAir)*DT);
+  s.coyote = s.ground ? PHYS.coyote : Math.max(0, s.coyote - DT);
+  s.buffer = input.jumpPressed ? PHYS.buffer : Math.max(0, s.buffer - DT);
+  if (s.buffer > 0 && s.coyote > 0) {
+    s.vy = -PHYS.jumpV; s.buffer = 0; s.coyote = 0; s.ground = false; s.jumping = true; ev.push({type:"jump"});
+  }
+  let g = PHYS.gravity;
+  if (s.vy > 0) g *= PHYS.fallMult; else if (s.jumping && !input.jumpHeld) g *= PHYS.cutMult;
+  s.vy = Math.min(PHYS.maxFall, s.vy + g*DT);
+
+  const [w,h] = SHAPES[s.shape];
+  s.cx += s.vx*DT;
+  for (const [x,y,rw,rh] of solids) if (overlap(s.cx-w/2, s.by-h, w, h, x,y,rw,rh)) {
+    s.cx = s.cx < x + rw/2 ? x - w/2 : x + rw + w/2; s.vx = 0;
+  }
+  if (s.cx < w/2) { s.cx = w/2; s.vx = 0; }
+  if (s.cx > L.width - w/2) { s.cx = L.width - w/2; s.vx = 0; }
+  const wasGround = s.ground, fall = s.vy;
+  s.by += s.vy*DT; s.ground = false;
+  for (const [x,y,rw,rh] of solids) if (overlap(s.cx-w/2, s.by-h, w, h, x,y,rw,rh)) {
+    if (s.vy > 0) { s.by = y; s.ground = true; s.jumping = false; } else s.by = y + rh + h;
+    s.vy = 0;
+  }
+  if (s.ground && !wasGround) ev.push({type:"land", speed: fall});
+
+  // THE DOUBLE CROSS: the body's column decides which of you is real
+  const bx = bodyOf(L,s)[0];
+  const shade = s.dark || L.shade.some(([x,sw]) => bx > x && bx < x+sw);
+  if (shade !== s.shaded) {
+    const o = offsetOf(L,s), k = shade ? -1 : 1;
+    s.cx += k*o[0]; s.by += k*o[1]; s.shaded = shade;
+    s.cx = Math.max(14, Math.min(L.width - 14, s.cx));
+    if (L.boss) s.by = Math.min(s.by, 450);
+    s.shape = "S"; s.ground = false; s.coyote = PHYS.coyote; unstick(s, solids);
+    if (!shade) tryMorph(s, solids, L.suns[s.sun].s);
+    ev.push({type:"flip", shade});
+  }
+
+  const R = rectOf(s), mx = R[0]+R[2]/2, my = R[1]+R[3]/2;
+
+  // mirror crystals: touch or bolt to swing the sun
+  const hitCrystal = i => {
+    s.crys[i] = 2.5; s.sun = L.crystals[i].sun; s.pending = null; ev.push({type:"crystal", i});
+  };
+  L.crystals.forEach((c,i) => {
+    if (s.crys[i] > 0) s.crys[i] -= DT; else if (circleRect(c.x,c.y,13, ...R)) hitCrystal(i);
+  });
+
+  // shadow-bolts leave from the REAL collider
+  s.cool = Math.max(0, s.cool - DT);
+  if (input.fire && s.cool === 0 && !s.shaded) {
+    let a = s.face > 0 ? 0 : Math.PI, target = input.aim;
+    if (!target) {             // key fire snaps to the boss, or a crystal / eye ahead
+      if (s.boss) target = [s.boss.x, s.boss.y];
+      else {
+        const near = [...L.crystals.filter((c,i) => s.crys[i] <= 0), ...L.eyes.filter((e,i) => s.eyes[i].stun <= 0)]
+          .map(c => [c.x, c.y, Math.hypot(c.x-mx, c.y-my)])
+          .filter(c => (c[0]-mx)*s.face > 0 && c[2] < 420).sort((p,q) => p[2]-q[2])[0];
+        if (near) target = near;
+      }
+    }
+    if (target) a = Math.atan2(target[1]-my, target[0]-mx);
+    s.bolts.push({ x: mx, y: my, vx: Math.cos(a)*720, vy: Math.sin(a)*720, life: 1.2 });
+    s.cool = 0.32; ev.push({type:"shoot"});
+  }
+  for (const q of s.bolts) {
+    q.x += q.vx*DT; q.y += q.vy*DT; q.life -= DT;
+    if (solids.some(([x,y,rw,rh]) => q.x > x && q.x < x+rw && q.y > y && q.y < y+rh)) q.life = 0;
+    L.crystals.forEach((c,i) => { if (q.life > 0 && s.crys[i] <= 0 && Math.hypot(q.x-c.x, q.y-c.y) < 18) { q.life = 0; hitCrystal(i); } });
+    L.eyes.forEach((e,i) => { if (q.life > 0 && Math.hypot(q.x-e.x, q.y-e.y) < 20) { q.life = 0; s.eyes[i].stun = 3; ev.push({type:"stun", x:e.x, y:e.y}); } });
+    for (const p of s.shots) if (q.life > 0 && p.life > 0 && Math.hypot(q.x-p.x, q.y-p.y) < 14) { q.life = 0; p.life = 0; ev.push({type:"pop", x:p.x, y:p.y}); }
+    if (s.boss && q.life > 0 && Math.hypot(q.x-s.boss.x, q.y-s.boss.y) < 46) {
+      q.life = 0;
+      if (!eyeOpen(s.boss)) ev.push({type:"clink", x:q.x, y:q.y});
+      else { s.boss.hp--; ev.push({type:"bosshit", x:q.x, y:q.y}); }
+      if (s.boss.hp <= 0) ev.push({type:"win"});
+    }
+  }
+  s.bolts = s.bolts.filter(q => q.life > 0);
+
+  // Sun-Eyes aim at the white body (which only hurts when the body is real, or the shadow is in the way)
+  const body = bodyOf(L,s);
+  L.eyes.forEach((e,i) => {
+    const q = s.eyes[i];
+    if (q.stun > 0) { q.stun -= DT; q.t = 0; return; }
+    if (Math.abs(body[0] - e.x) > 520) { q.t = 0; return; }      // asleep until you are near
+    const before = q.t; q.t += DT;
+    if (before < e.p - 0.35) { q.ax = body[0]; q.ay = body[1] - 14; }   // aim locks 0.35 s early
+    if (q.t >= e.p) {
+      q.t = 0; const a = Math.atan2(q.ay-e.y, q.ax-e.x);
+      s.shots.push({ x: e.x, y: e.y, vx: Math.cos(a)*150, vy: Math.sin(a)*150, life: 4 }); ev.push({type:"eyefire"});
+    }
+  });
+  if (s.boss) stepBoss(L, s, solids, ev);
+  for (const p of s.shots) {
+    if (p.life <= 0) continue;
+    if (p.home) {                       // boss orbs steer gently
+      const a = Math.atan2(body[1]-14-p.y, body[0]-p.x);
+      p.vx = approach(p.vx, Math.cos(a)*140, 90*DT); p.vy = approach(p.vy, Math.sin(a)*140, 90*DT);
+    }
+    p.x += p.vx*DT; p.y += p.vy*DT; p.life -= DT;
+    if (solids.some(([x,y,rw,rh]) => p.x > x && p.x < x+rw && p.y > y && p.y < y+rh)) p.life = 0;
+    else if (circleRect(p.x, p.y, 6, ...rectOf(s))) ev.push({type:"die"});
+  }
+  s.shots = s.shots.filter(p => p.life > 0);
+
+  // hazards and exit
+  const [rx,ry,rw,rh] = rectOf(s);
+  if (ry > H + 10) ev.push({type:"die"});
+  for (const [x,y,sw,sh,d] of L.spikes)
+    if (overlap(rx+4, ry+3, rw-8, rh-6, x+4, d < 0 ? y : y+5, sw-8, sh-5)) { ev.push({type:"die"}); break; }
+  if (L.door && overlap(rx,ry,rw,rh, L.door[0]+8, L.door[1]+8, DOOR_W-16, DOOR_H-8)) ev.push({type:"win"});
+  return ev;
+}
+//</SIM>
+
+/* ══════════ CANVAS ══════════ */
+const $ = id => document.getElementById(id);
+const stage = $("stage"), canvas = $("game"), ctx = canvas.getContext("2d");
+function resize() {
+  const k = Math.min(innerWidth/W, innerHeight/H);
+  stage.style.transform = `scale(${k}) translate(-50%,-50%)`;
+  const r = Math.min(3, k*(devicePixelRatio || 1)) || 1;
+  canvas.width = Math.round(W*r); canvas.height = Math.round(H*r);
+}
+addEventListener("resize", resize); resize();
+
+/* ══════════ AUDIO (synthesised) ══════════ */
+let actx = null, muted = false, noiseBuf = null;
+function initAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!actx && AC) {
+    actx = new AC();
+    noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random()*2 - 1;
+  }
+  if (actx && actx.state === "suspended") actx.resume();
+}
+function envelope(node, dur, vol, delay) {
+  const t = actx.currentTime + delay, g = actx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  node.connect(g).connect(actx.destination);
+  node.start(t); node.stop(t + dur + 0.02);
+}
+function tone(f0, f1, dur, type, vol, delay = 0) {
+  if (!actx || muted) return;
+  const o = actx.createOscillator(), t = actx.currentTime + delay;
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  envelope(o, dur, vol, delay);
+}
+function noise(f0, f1, dur, vol, type = "bandpass") {
+  if (!actx || muted) return;
+  const n = actx.createBufferSource(), f = actx.createBiquadFilter(), t = actx.currentTime;
+  n.buffer = noiseBuf; f.type = type; f.Q.value = 1.4;
+  f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  n.connect(f);
+  const g = actx.createGain();
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  f.connect(g).connect(actx.destination); n.start(t); n.stop(t + dur);
+}
+const SFX = {
+  jump:    () => tone(320, 640, .12, "sine", .1),
+  land:    () => tone(130, 45, .11, "triangle", .18),
+  die:     () => { tone(220, 40, .3, "sawtooth", .15); noise(2000, 200, .2, .18); },
+  warn:    () => [0, .5, 1].forEach(d => tone(988, 988, .25, "sine", .08, d)),
+  shift:   () => { noise(200, 2600, .45, .3); tone(160, 480, .4, "sine", .08); },
+  shade:   () => { tone(180, 32, .6, "sine", .35); tone(90, 40, .5, "triangle", .15); },
+  light:   () => tone(60, 420, .25, "sine", .14),
+  crystal: () => { noise(7000, 2500, .3, .25, "highpass"); [1568,2093,2637].forEach((f,i) => tone(f, f*.98, .2, "triangle", .07, i*.03)); },
+  shoot:   () => { tone(520, 90, .13, "square", .09); noise(1200, 300, .09, .12); },
+  eyefire: () => tone(1400, 500, .2, "sawtooth", .04),
+  orb:     () => tone(300, 190, .25, "sine", .1),
+  beam:    () => { noise(500, 1500, .8, .16); tone(110, 116, .8, "sawtooth", .08); },
+  pop:     () => tone(900, 200, .1, "triangle", .12),
+  bosshit: () => { tone(150, 55, .16, "square", .16); noise(3000, 500, .12, .2); },
+  clear:   () => [523,659,784,1047].forEach((f,i) => tone(f, f, .45, "sine", .1, i*.09)),
+  fanfare: () => [392,523,659,784,659,784,1047].forEach((f,i) => { tone(f, f, .5, "triangle", .13, i*.14); tone(f/2, f/2, .5, "sine", .1, i*.14); })
+};
+
+/* ══════════ GAME STATE AND SAVES ══════════ */
+const SAVE_KEY = "penumbra.v2";
+let save = { best: null, bestDeaths: null, totalDeaths: 0, furthest: 0 };
+try { save = { ...save, ...JSON.parse(localStorage.getItem(SAVE_KEY) || "{}") }; } catch (_) {}
+if (save.muted) { muted = true; $("mute").textContent = "SOUND OFF"; }
+const persist = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (_) {} };
+
+let mode = "title", index = 0, L = LEVELS[0], s = newState(L);
+let deaths = 0, time = 0, clock = 0, fullRun = true, wonAt = 0;
+let dead = 0, clearT = 0, hitstop = 0, shake = 0, flash = 0, camX = 0;
+let particles = [], sq = { x: 1, y: 1 }, sunView = [480, 60], ghost = [0, 0], size = [28, 28], ripple = null;
+
+const fmt = t => `${Math.floor(t/60)}:${(t%60).toFixed(1).padStart(4,"0")}`;
+function refreshTitle() {
+  $("record").textContent = save.best !== null
+    ? `BEST ${fmt(save.best)}  ·  FEWEST DEATHS ${save.bestDeaths}  ·  LIFETIME DEATHS ${save.totalDeaths}`
+    : save.totalDeaths ? `LIFETIME DEATHS ${save.totalDeaths}` : "";
+  $("cont").classList.toggle("hidden", !save.furthest);
+  $("cont").textContent = `CONTINUE · LEVEL ${save.furthest + 1}`;
+}
+refreshTitle();
+
+function sunScreen(preset) {        // the sun always sits opposite the shadow push
+  const { o: [ox, oy], s: shape } = preset;
+  if (shape === "W") return [ox >= 0 ? 75 : 885, 260];
+  if (shape === "T") return [ox >= 0 ? 170 : 790, oy < 0 ? 440 : 150];
+  return [Math.max(90, Math.min(870, 480 - ox*2.6)), oy < -60 ? 130 : 62];
+}
+function resetLevel() {
+  s = newState(L); dead = 0; clearT = 0; hitstop = 0; flash = 0; particles = []; sq = { x: .6, y: 1.4 };
+  ghost = L.suns[0].o.slice(); size = [28, 28]; camX = cameraTarget(); ripple = null;
+}
+function loadLevel(i) {
+  index = i; L = LEVELS[i]; resetLevel();
+  if (i > save.furthest) { save.furthest = i; persist(); }
+}
+function startGame(from = 0) {
+  initAudio(); deaths = 0; time = 0; fullRun = from === 0; mode = "play";
+  $("title").classList.add("hidden"); $("victory").classList.add("hidden"); $("touch").classList.add("on");
+  loadLevel(from);
+  if (document.activeElement) document.activeElement.blur();
+  window.focus();
+}
+function win() {
+  mode = "won"; wonAt = performance.now(); SFX.fanfare();
+  let record = "";
+  if (fullRun) {
+    if (save.best === null || time < save.best) { save.best = time; record = "   ·   NEW BEST TIME"; }
+    if (save.bestDeaths === null || deaths < save.bestDeaths) save.bestDeaths = deaths;
+  }
+  save.furthest = 0; persist(); refreshTitle();
+  $("stats").textContent = `TIME ${fmt(time)}   ·   DEATHS ${deaths}${record}`;
+  $("victory").classList.remove("hidden"); $("touch").classList.remove("on");
+}
+function cameraTarget() {
+  const mid = (s.cx + bodyOf(L,s)[0]) / 2;
+  const x = Math.max(s.cx - W + 260, Math.min(s.cx - 260, mid - W/2 + 90));   // never lose the real you
+  return Math.max(0, Math.min(L.width - W, x));
+}
+
+/* ══════════ INPUT ══════════ */
+const held = { left: new Set(), right: new Set(), jump: new Set(), fire: new Set() };
+let jumpQueued = false, fireQueued = false, aim = null;
+const KEYMAP = { ArrowLeft:"left", KeyA:"left", ArrowRight:"right", KeyD:"right", ArrowUp:"jump", KeyW:"jump",
+                 Space:"jump", KeyJ:"fire", KeyZ:"fire", KeyF:"fire" };
+function press(a, id) {
+  if (a === "jump" && !held.jump.has(id)) jumpQueued = true;
+  if (a === "fire") { fireQueued = true; if (id !== "mouse") aim = null; }
+  held[a].add(id);
+}
+function toggleMute() { muted = save.muted = !muted; persist(); $("mute").textContent = muted ? "SOUND OFF" : "SOUND ON"; }
+addEventListener("keydown", e => {
+  if (e.code === "KeyM" && !e.repeat) return toggleMute();
+  if (mode !== "play") {
+    if (mode === "won" && performance.now() - wonAt < 1200) return;
+    if ((e.code === "Enter" || e.code === "Space") && !e.repeat) { e.preventDefault(); startGame(); }
+    return;
+  }
+  const a = KEYMAP[e.code];
+  if (/^Digit[1-7]$/.test(e.code)) { fullRun = false; return loadLevel(+e.code[5] - 1); }
+  if (a) { e.preventDefault(); if (!e.repeat) press(a, e.code); }
+  else if (e.code === "KeyR" && !e.repeat) resetLevel();
+});
+addEventListener("keyup", e => { const a = KEYMAP[e.code]; if (a) held[a].delete(e.code); });
+addEventListener("blur", () => Object.values(held).forEach(q => q.clear()));
+const pointerWorld = e => {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width * W + camX, (e.clientY - r.top) / r.height * H];
+};
+canvas.addEventListener("pointerdown", e => { if (mode === "play" && e.button === 0) { aim = pointerWorld(e); press("fire", "mouse"); } });
+canvas.addEventListener("pointermove", e => { if (held.fire.has("mouse")) aim = pointerWorld(e); });
+addEventListener("pointerup", () => held.fire.delete("mouse"));
+for (const b of document.querySelectorAll("#touch button")) {
+  const a = b.dataset.k;
+  b.addEventListener("pointerdown", e => { e.preventDefault(); initAudio(); press(a, "touch"); });
+  for (const t of ["pointerup","pointercancel","pointerleave"]) b.addEventListener(t, () => held[a].delete("touch"));
+}
+$("play").onclick = () => startGame(0);
+$("cont").onclick = () => startGame(save.furthest);
+$("again").onclick = () => startGame(0);
+$("mute").onclick = () => { initAudio(); toggleMute(); $("mute").blur(); };
+
+/* ══════════ UPDATE ══════════ */
+function burst(x, y, n, color, speed, grav = 600) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random()*Math.PI*2, v = speed*(.3 + Math.random()*.7);
+    particles.push({ x, y, vx: Math.cos(a)*v, vy: Math.sin(a)*v, grav, life: .25 + Math.random()*.4, size: 2 + Math.random()*4, color });
+  }
+}
+const juice = (stop, shk) => { hitstop = Math.max(hitstop, stop); shake = Math.max(shake, shk); };
+
+function die() {
+  deaths++; save.totalDeaths++; persist(); dead = 0.27; SFX.die(); juice(.06, 11);
+  const r = rectOf(s), x = r[0] + r[2]/2, y = Math.min(r[1] + r[3]/2, H - 8);
+  burst(x, y, 30, "#000", 280); burst(x, y, 12, "#ff7a59", 240);
+}
+
+function update() {
+  clock += DT;
+  shake = Math.max(0, shake - DT*40); flash = Math.max(0, flash - DT*3);
+  if (hitstop > 0) { hitstop -= DT; return; }          // freeze-frame
+  for (const p of particles) { p.x += p.vx*DT; p.y += p.vy*DT; p.vy += p.grav*DT; p.life -= DT; }
+  particles = particles.filter(p => p.life > 0);
+  const target = sunScreen(L.suns[s.sun]);
+  sunView[0] += (target[0]-sunView[0])*7*DT; sunView[1] += (target[1]-sunView[1])*7*DT;
+  if (mode !== "play") return;
+  time += DT;
+  sq.x += (1-sq.x)*14*DT; sq.y += (1-sq.y)*14*DT;
+  const o = offsetOf(L,s), [w,h] = SHAPES[s.shape];
+  ghost[0] += (o[0]-ghost[0])*14*DT; ghost[1] += (o[1]-ghost[1])*14*DT;
+  size[0] += (w-size[0])*18*DT; size[1] += (h-size[1])*18*DT;
+  camX += (cameraTarget()-camX)*6*DT;
+
+  if (dead > 0) { dead -= DT; jumpQueued = false; if (dead <= 0) resetLevel(); return; }
+  if (clearT > 0) {
+    clearT -= DT;
+    if (clearT <= 0) index + 1 < LEVELS.length ? loadLevel(index+1) : win();
+    return;
+  }
+  const input = { left: held.left.size > 0, right: held.right.size > 0, jumpHeld: held.jump.size > 0,
+                  jumpPressed: jumpQueued, fire: fireQueued || held.fire.size > 0, aim };
+  jumpQueued = false; fireQueued = false;
+  const events = step(L, s, input);
+  if (events.some(e => e.type === "die") && !events.some(e => e.type === "win")) return die();
+  for (const e of events) {
+    const r = rectOf(s), x = r[0]+r[2]/2, y = r[1]+r[3]/2;
+    if (e.type === "jump") { SFX.jump(); sq = { x: .75, y: 1.3 }; }
+    else if (e.type === "land" && e.speed > 150) { SFX.land(); sq = { x: 1.3, y: .72 }; burst(x, s.by, 6, "#d9a58a", 90); }
+    else if (e.type === "warn") SFX.warn();
+    else if (e.type === "shift") { SFX.shift(); shake = Math.max(shake, 5); flash = .5; }
+    else if (e.type === "flip") {
+      e.shade ? SFX.shade() : SFX.light(); juice(.07, 5); ripple = { x, y, t: clock, shade: e.shade };
+      burst(x, y, 18, e.shade ? "#8f86d8" : "#000", 200, 0);
+    }
+    else if (e.type === "crystal") { const c = L.crystals[e.i]; SFX.crystal(); SFX.shift(); juice(.08, 6); flash = .6; burst(c.x, c.y, 26, "#c9f4ff", 260); }
+    else if (e.type === "shoot") { SFX.shoot(); burst(x, y, 5, "#000", 110, 0); shake = Math.max(shake, 2); }
+    else if (e.type === "eyefire") SFX.eyefire();
+    else if (e.type === "orb") SFX.orb();
+    else if (e.type === "beam") { SFX.beam(); shake = Math.max(shake, 4); }
+    else if (e.type === "pop" || e.type === "stun") { SFX.pop(); juice(.05, 4); burst(e.x, e.y, 16, "#ffd36e", 200, 0); }
+    else if (e.type === "clink") { tone(1800, 1500, .06, "triangle", .06); burst(e.x, e.y, 5, "#8a7a9a", 120); }
+    else if (e.type === "bosshit") { SFX.bosshit(); juice(.05, 6); burst(e.x, e.y, 14, "#ffd36e", 240); }
+    else if (e.type === "win") {
+      if (s.boss) { clearT = 1.6; juice(.35, 16); flash = 1; s.shots = []; for (let i = 0; i < 5; i++) burst(s.boss.x, s.boss.y, 30, i%2 ? "#ffd36e" : "#000", 120 + i*80, 100); }
+      else { clearT = .55; burst(L.door[0]+17, L.door[1]+26, 34, "#ffe3b0", 220); }
+      SFX.clear();
+      break;
+    }
+  }
+}
+
+/* ══════════ RENDERING ══════════ */
+const motes = Array.from({ length: 70 }, (_, i) => ({ x: (i*137.5) % W, y: (i*89.3) % H, v: 4 + (i%9), r: 1 + (i%3)*.6 }));
+const FONT = "'Avenir Next','Century Gothic',system-ui,sans-serif";
+const disc = (x,y,r,fill) => { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x,y,r,0,7); ctx.fill(); };
+
+function drawSky() {
+  const g = ctx.createLinearGradient(0,0,0,H), dark = s.dark;
+  (dark ? ["#05030d","#0e0a22","#171032","#241741"] : ["#21163f","#6b3163","#c95a62","#f3a366"])
+    .forEach((c,i) => g.addColorStop([0,.45,.75,1][i], c));
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  // two parallax skylines, behind the sun
+  for (const [speed, step_, alpha, base] of [[.12, 70, .16, 90], [.3, 96, .26, 40]]) {
+    ctx.fillStyle = `rgba(40,20,55,${alpha})`;
+    const shift = camX*speed;
+    for (let i = -1; i < W/step_ + 2; i++) {
+      const n = i + Math.floor(shift/step_), hh = base + ((n*53 % 90) + 90) % 90;
+      ctx.fillRect(i*step_ - shift % step_, H-hh, step_*.68, hh);
+    }
+  }
+  const [sx,sy] = sunView, o = L.suns[s.sun].o, aim_ = Math.atan2(o[1], o[0]);
+  const pulse = 1 + Math.sin(clock*2.6)*.04;
+  if (!dark) {
+    ctx.save(); ctx.translate(sx,sy); ctx.rotate(aim_);
+    const ray = ctx.createLinearGradient(0,0,620,0);
+    ray.addColorStop(0, "rgba(255,225,170,.24)"); ray.addColorStop(1, "rgba(255,225,170,0)");
+    ctx.fillStyle = ray;
+    for (let i = -3; i <= 3; i++) {
+      const a = i*.17 + Math.sin(clock*.6+i)*.015;
+      ctx.beginPath(); ctx.moveTo(0,0);
+      ctx.lineTo(Math.cos(a-.035)*640, Math.sin(a-.035)*640); ctx.lineTo(Math.cos(a+.035)*640, Math.sin(a+.035)*640); ctx.fill();
+    }
+    ctx.restore();
+    const glow = ctx.createRadialGradient(sx,sy,8,sx,sy,110*pulse);
+    glow.addColorStop(0,"rgba(255,236,190,.85)"); glow.addColorStop(1,"rgba(255,170,110,0)");
+    disc(sx,sy,110*pulse,glow); disc(sx,sy,27*pulse,"#fff1cf");
+  } else { disc(sx,sy,34,"rgba(255,214,150,.55)"); disc(sx,sy,28,"#05030d"); }
+  // dust motes drift through the light
+  for (const m of motes) {
+    const x = ((m.x + clock*m.v - camX*.15) % W + W) % W, y = (m.y + Math.sin(clock*.7 + m.x)*14 + H) % H;
+    disc(x, y, m.r, `rgba(255,232,190,${dark ? .08 : .14 + .22*Math.max(0, 1 - Math.hypot(x-sx,y-sy)/500)})`);
+  }
+  // warning: pulsing ring, countdown arc, and where the sun is about to go
+  if (s.pending) {
+    const [nx,ny] = sunScreen(L.suns[s.pending.sun]), beat = (s.pending.t*2) % 1;
+    ctx.lineWidth = 3; ctx.strokeStyle = "#ff8a6a";
+    ctx.beginPath(); ctx.arc(sx,sy,36 + beat*22,0,7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(sx,sy,33,-Math.PI/2, -Math.PI/2 + Math.PI*2*s.pending.t/WARN); ctx.stroke();
+    ctx.setLineDash([5,7]); ctx.beginPath(); ctx.arc(nx,ny,27,0,7); ctx.stroke(); ctx.setLineDash([]);
+  }
+}
+
+function drawWorld() {
+  // shade columns
+  for (const [x,w] of L.shade) {
+    ctx.fillStyle = "rgba(32,26,82,.72)"; ctx.fillRect(x,0,w,H);
+    ctx.fillStyle = "rgba(150,140,230,.55)"; ctx.fillRect(x,0,2,H); ctx.fillRect(x+w-2,0,2,H);
+  }
+  // sun gates: a faint shaft of light
+  L.gates.forEach(([x],i) => {
+    const a = i < s.gate ? .05 : .16 + .06*Math.sin(clock*4);
+    ctx.fillStyle = `rgba(255,230,170,${a})`; ctx.fillRect(x-5,0,10,H);
+    ctx.fillStyle = `rgba(255,240,200,${a*2})`; ctx.fillRect(x-1,0,2,H);
+  });
+  const movers = L.movers.map(m => moverPos(m,s.t));
+  [...L.solids, ...movers].forEach(([x,y,w,h], i) => {
+    ctx.fillStyle = "#2b1d3d"; ctx.fillRect(x,y,w,h);
+    ctx.fillStyle = i >= L.solids.length ? "#9fd8e8" : "#e8957a"; ctx.fillRect(x,y,w,2);
+    ctx.fillStyle = "rgba(255,255,255,.05)"; ctx.fillRect(x,y+2,w,Math.min(8,h-2));
+  });
+  for (const [x,y,w,h,d] of L.spikes) {
+    const n = Math.max(1, Math.round(w/12)), tw = w/n, base = d < 0 ? y : y+h, tip = d < 0 ? y+h+2 : y-2;
+    ctx.fillStyle = "#ff6a55"; ctx.strokeStyle = "#2b0d1d"; ctx.lineWidth = 1.5;
+    for (let i = 0; i < n; i++) {
+      ctx.beginPath(); ctx.moveTo(x+i*tw, base); ctx.lineTo(x+i*tw+tw/2, tip); ctx.lineTo(x+(i+1)*tw, base);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  }
+  // mirror crystals, with a small glyph of the shadow shape they give
+  L.crystals.forEach((c,i) => {
+    const off = s.crys[i] > 0, y = c.y + Math.sin(clock*3+i)*3;
+    ctx.globalAlpha = off ? .25 : 1; ctx.shadowColor = "#bdf0ff"; ctx.shadowBlur = off ? 0 : 16;
+    ctx.fillStyle = "#c9f4ff"; ctx.beginPath(); ctx.moveTo(c.x,y-17); ctx.lineTo(c.x+12,y); ctx.lineTo(c.x,y+17); ctx.lineTo(c.x-12,y); ctx.fill();
+    ctx.shadowBlur = 0;
+    const [gw,gh] = SHAPES[L.suns[c.sun].s];
+    ctx.fillStyle = "#1c1030"; ctx.fillRect(c.x-gw*.12, y-gh*.12, gw*.24, gh*.24); ctx.globalAlpha = 1;
+  });
+  if (L.door) {
+    const [dx,dy] = L.door;
+    ctx.save(); ctx.shadowColor = "#ffe3b0"; ctx.shadowBlur = 18 + Math.sin(clock*4)*6; ctx.fillStyle = "#ffe3b0";
+    ctx.beginPath(); ctx.moveTo(dx,dy+DOOR_H); ctx.arc(dx+17,dy+17,17,Math.PI,0); ctx.lineTo(dx+DOOR_W,dy+DOOR_H); ctx.fill();
+    ctx.restore(); ctx.fillStyle = "rgba(43,29,61,.25)"; ctx.fillRect(dx+8,dy+14,DOOR_W-16,DOOR_H-14);
+  }
+  // Sun-Eyes: the thin line shows where each one is aiming
+  L.eyes.forEach((e,i) => {
+    const q = s.eyes[i], charge = q.t / e.p;
+    if (q.stun <= 0 && charge > .55) {
+      const a = Math.atan2(q.ay-e.y, q.ax-e.x);
+      ctx.strokeStyle = `rgba(255,224,140,${charge > (e.p-.35)/e.p ? .8 : .3})`; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(e.x,e.y); ctx.lineTo(e.x+Math.cos(a)*700, e.y+Math.sin(a)*700); ctx.stroke();
+    }
+    ctx.fillStyle = q.stun > 0 ? "#514060" : "#ffd36e"; ctx.strokeStyle = "#2b1d3d"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(e.x-20,e.y); ctx.quadraticCurveTo(e.x,e.y-20,e.x+20,e.y); ctx.quadraticCurveTo(e.x,e.y+20,e.x-20,e.y);
+    ctx.fill(); ctx.stroke();
+    if (q.stun <= 0) disc(e.x + Math.sign(q.ax-e.x)*3, e.y, 4 + charge*3, "#2b1d3d");
+  });
+}
+
+function drawBoss() {
+  const b = s.boss;
+  if (!b || b.hp <= 0) return;
+  // tendrils drag the sun
+  if (s.pending || Math.hypot(sunView[0]-sunScreen(L.suns[s.sun])[0], sunView[1]-sunScreen(L.suns[s.sun])[1]) > 8) {
+    ctx.strokeStyle = "#0b0612"; ctx.lineWidth = 6;
+    for (const k of [-1,1]) {
+      ctx.beginPath(); ctx.moveTo(b.x + k*30, b.y);
+      ctx.quadraticCurveTo((b.x+sunView[0])/2, Math.min(b.y,sunView[1]) - 50 + k*25 + Math.sin(clock*9)*8, sunView[0]+k*20, sunView[1]);
+      ctx.stroke();
+    }
+  }
+  const m = b.beam;
+  if (m && m.t < 1) {                 // telegraph: the fan the beam will sweep
+    ctx.fillStyle = `rgba(255,120,90,${.08 + .14*m.t})`;
+    ctx.beginPath(); ctx.moveTo(b.x,b.y); ctx.arc(b.x,b.y,900,m.a-.3,m.a+.3); ctx.fill();
+    const a = m.a - m.dir*.3; ctx.strokeStyle = "rgba(255,200,150,.8)"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(b.x,b.y); ctx.lineTo(b.x+Math.cos(a)*900, b.y+Math.sin(a)*900); ctx.stroke();
+  } else if (m && m.len) {
+    ctx.save(); ctx.shadowColor = "#ffb070"; ctx.shadowBlur = 20; ctx.lineCap = "round";
+    for (const [width,color] of [[14,"rgba(255,170,100,.8)"],[5,"#fff8e0"]]) {
+      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(b.x,b.y);
+      ctx.lineTo(b.x+Math.cos(m.ang)*m.len, b.y+Math.sin(m.ang)*m.len); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.save(); ctx.translate(b.x,b.y); ctx.shadowColor = "#ffcf80"; ctx.shadowBlur = 36 + Math.sin(clock*5)*10;
+  disc(0,0,46,"#0b0612"); ctx.shadowBlur = 0;
+  ctx.strokeStyle = "#ffd36e"; ctx.lineWidth = 2;
+  for (let i = 0; i < 12; i++) {
+    const a = i/12*Math.PI*2 + clock*.4; ctx.beginPath();
+    ctx.moveTo(Math.cos(a)*52, Math.sin(a)*52); ctx.lineTo(Math.cos(a)*(62+(i%2)*8), Math.sin(a)*(62+(i%2)*8)); ctx.stroke();
+  }
+  ctx.fillStyle = "#ffd36e"; ctx.beginPath(); ctx.moveTo(-30,0); ctx.quadraticCurveTo(0,-24,30,0); ctx.quadraticCurveTo(0,24,-30,0); ctx.fill();
+  const body = bodyOf(L,s), a = Math.atan2(body[1]-b.y, body[0]-b.x);
+  disc(Math.cos(a)*10, Math.sin(a)*6, 8, "#0b0612");
+  if (!eyeOpen(b)) {             // shut: bolts bounce off
+    disc(0,0,33,"#0b0612"); ctx.strokeStyle = "#ffd36e"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-30,0); ctx.quadraticCurveTo(0,12,30,0); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawPlayer() {
+  if (dead > 0) return;
+  const fade = clearT > 0 && !s.boss ? clearT/.55 : 1;
+  ctx.save(); ctx.globalAlpha = fade;
+  const bw = 28*sq.x, bh = 28*sq.y;
+  const bx = s.shaded ? s.cx : s.cx - ghost[0], bf = s.shaded ? s.by : s.by - ghost[1];
+  // warning before total darkness: outline the body you are about to become
+  if (s.boss && s.boss.warnDark > 0) {
+    ctx.strokeStyle = "#8f86d8"; ctx.lineWidth = 2; const k = 6 + (s.boss.warnDark*30 % 10);
+    ctx.strokeRect(bx-14-k, bf-28-k, 28+k*2, 28+k*2);
+  }
+  if (!s.shaded) {
+    // the shadow: drawn at its true hitbox size
+    const w = size[0]*sq.x, h = size[1]*sq.y, x = s.cx - w/2, y = s.by - h;
+    ctx.fillStyle = "#000"; ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle = "rgba(255,186,140,.9)"; ctx.lineWidth = 1.2; ctx.strokeRect(x-.5,y-.5,w+1,h+1);
+    if (s.shape !== "S") {           // skew streak hints at the light angle
+      ctx.strokeStyle = "rgba(120,80,130,.55)"; ctx.beginPath();
+      ctx.moveTo(x+2, y+h-2); ctx.lineTo(x+w-2, y+2); ctx.stroke();
+    }
+    ctx.globalAlpha = fade*.93; ctx.shadowColor = "#fff0d8"; ctx.shadowBlur = 22;
+  } else { ctx.shadowColor = "#a9a0ff"; ctx.shadowBlur = 10; }
+  ctx.fillStyle = s.shaded ? "#dedbf5" : "#fffaf2"; ctx.fillRect(bx-bw/2, bf-bh, bw, bh);
+  ctx.shadowBlur = 0;
+  if (s.shaded) { ctx.strokeStyle = "#000"; ctx.lineWidth = 2.5; ctx.strokeRect(bx-bw/2, bf-bh, bw, bh); }
+  const look = s.face*4, lift = Math.max(-2, Math.min(3, s.vy/220)), blink = clock % 3.4 < .12 ? .15 : 1;
+  ctx.fillStyle = "#1c1030";
+  for (const ex of [-5.5,5.5]) { const eh = 8*blink*sq.y; ctx.fillRect(bx+ex*sq.x+look-2, bf-bh*.62+lift-eh/2, 4, eh); }
+  ctx.restore();
+}
+
+function drawShots() {
+  for (const q of s.bolts) {
+    ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(q.x,q.y); ctx.lineTo(q.x-q.vx*.035, q.y-q.vy*.035); ctx.stroke();
+    disc(q.x,q.y,6,"#000"); ctx.strokeStyle = "#ffba8c"; ctx.lineWidth = 1; ctx.stroke();
+  }
+  for (const p of s.shots) {
+    ctx.save(); ctx.shadowColor = "#ffd36e"; ctx.shadowBlur = 16; disc(p.x,p.y,7,"#ffe9a8");
+    ctx.restore(); disc(p.x - p.vx*.04, p.y - p.vy*.04, 4, "rgba(255,210,110,.45)");
+  }
+}
+
+function drawHUD() {
+  ctx.fillStyle = "#fff4e8"; ctx.font = `13px ${FONT}`; ctx.textBaseline = "top";
+  ctx.textAlign = "left";  ctx.fillText(`${index+1} / ${LEVELS.length}   ${L.name.toUpperCase()}`, 18, 16);
+  ctx.textAlign = "right"; ctx.fillText(`✕ ${deaths}     ${fmt(time)}`, W-18, 16);
+  if (s.boss) {
+    const k = Math.max(0, s.boss.hp / L.boss.hp);
+    ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(250,16,460,12);
+    ctx.fillStyle = "#ffd36e"; ctx.fillRect(252,18,456*k,8);
+    ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(250+460/3,16,2,12); ctx.fillRect(250+920/3,16,2,12);
+  }
+}
+
+function render() {
+  ctx.setTransform(canvas.width/W, 0, 0, canvas.height/H, 0, 0);
+  drawSky();
+  ctx.save();
+  ctx.translate(-camX + (Math.random()-.5)*shake, (Math.random()-.5)*shake);
+  drawWorld(); drawBoss(); drawPlayer(); drawShots();
+  for (const p of particles) { ctx.globalAlpha = Math.min(1, p.life*3); ctx.fillStyle = p.color; ctx.fillRect(p.x-p.size/2, p.y-p.size/2, p.size, p.size); }
+  ctx.globalAlpha = 1;
+  if (ripple && clock - ripple.t < .35) {
+    const k = (clock - ripple.t)/.35;
+    ctx.strokeStyle = ripple.shade ? `rgba(170,160,255,${1-k})` : `rgba(255,230,180,${1-k})`;
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(ripple.x, ripple.y, 20 + k*140, 0, 7); ctx.stroke();
+  }
+  ctx.restore();
+  if (flash > 0) { ctx.fillStyle = `rgba(255,235,200,${flash*.22})`; ctx.fillRect(0,0,W,H); }
+  if (mode === "play") drawHUD();
+}
+
+/* ══════════ MAIN LOOP (fixed timestep) ══════════ */
+let last = performance.now(), acc = 0;
+function frame(now) {
+  acc += Math.min(.05, (now-last)/1000); last = now;
+  while (acc >= DT) { update(); acc -= DT; }
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+<script id="v3">
+(() => {
+/* checkpoints + longer levels 2-6 */
+const ADD = {1:[2,1780,[[1240,530,180,12],[1450,450,100,20],[1620,400,140,20]],[1710,348],[620,440]],
+ 2:[3,1970,[[1580,390,110,20],[1770,440,200,20]],[1920,388],[610,440]],
+ 3:[4,1280,[[390,530,250,12],[280,450,90,20]],[300,398],[500,440]],
+ 4:[5,1990,[[1600,380,110,20],[1790,440,200,20]],[1940,388],[1000,420]],
+ 5:[6,2180,[[1840,390,100,20],[2010,440,170,20]],[2130,388],[1090,440]]};
+for (const [i,[,w,r,door,c]] of Object.entries(ADD)) Object.assign(LEVELS[i], {width:w, door, cp:c, solids:LEVELS[i].solids.concat(r)});
+let cp = null;
+const load0 = loadLevel, reset0 = resetLevel;
+loadLevel = i => { cp = null; load0(i); };
+resetLevel = () => { reset0(); if (cp) { s = cloneState(cp); ghost = offsetOf(L,s).slice(); size = SHAPES[s.shape].slice(); camX = cameraTarget(); } };
+addEventListener("keydown", e => { if (e.code === "KeyR") cp = null; }, true);
+const up0 = update;
+update = () => {
+  up0();
+  if (mode !== "play" || !L.cp || cp || dead > 0 || s.pending || s.shaded) return;
+  const [x,y] = L.cp;
+  if (Math.abs(s.cx-x) < 30 && s.by <= y+3 && s.by > y-130) {
+    cp = cloneState(s); Object.assign(cp, {cx:x, by:y, vx:0, vy:0, ground:true, shots:[], bolts:[]});
+    burst(x, y-40, 30, "#ffe3b0", 200, 0); [784,1047,1319].forEach((f,i) => tone(f,f,.6,"sine",.1,i*.1)); persist();
+  }
+};
+/* atmosphere, beacons, prompts */
+const sky0 = drawSky, world0 = drawWorld;
+function ruins(shift) {
+  ctx.fillStyle = "rgba(28,12,42,.38)";
+  for (let i = -1; i < 7; i++) {
+    const x = i*210 - shift % 210, n = Math.abs(i + Math.floor(shift/210)), h = 70 + n*47 % 80;
+    ctx.fillRect(x, H-h, 18, h); ctx.fillRect(x+70, H-h*.7, 18, h*.7);
+    if (n % 3) { ctx.beginPath(); ctx.arc(x+44, H-h*.7, 44, Math.PI, 0); ctx.arc(x+44, H-h*.7, 28, 0, Math.PI, true); ctx.fill(); }
+  }
+}
+drawSky = () => { sky0(); ruins(camX*.5); };
+const TIPS = [
+ [[120,340,"← →  move   SPACE  jump"],[250,300,"Your shadow is real. The white body lies."],[520,260,"A pulsing sun is about to move you"]],
+ [[220,330,"Low sun: a wide shadow"],[850,330,"Slanted sun: tall and thin"]],
+ [[280,290,"In shade, your body becomes real"]],
+ [[190,270,"Touch a crystal to swing the sun"],[420,310,"J / click: shadow-bolt (not in shade)"]]];
+drawWorld = () => {
+  const o = L.suns[s.sun].o;
+  if (!s.dark) { const k = Math.sign(o[0])*50; ctx.fillStyle = "rgba(20,6,32,.22)";
+    for (const [x,y,w,h] of L.solids) { ctx.beginPath(); ctx.moveTo(x,y+h); ctx.lineTo(x+w,y+h); ctx.lineTo(x+w+k,y+h+70); ctx.lineTo(x+k,y+h+70); ctx.fill(); } }
+  const wh = WHISPERS[index];
+  if (wh) { const [x,y,text] = wh, near = Math.max(0, 1-Math.abs(s.cx-x)/300);
+    ctx.save(); ctx.fillStyle = "rgba(35,18,48,.28)"; ctx.fillRect(x-200,y-24,400,44); ctx.font = "15px Georgia, serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(10,3,18,.6)"; ctx.fillText(text,x+1,y-1); ctx.shadowColor = "#b9a8ff"; ctx.shadowBlur = near*14;
+    ctx.fillStyle = `rgba(235,220,255,${.2+near*.55})`; ctx.fillText(text,x,y); ctx.restore(); }
+  const door = L.door; L.door = null; world0(); L.door = door;
+  if (door) { const x = door[0]+17, y = door[1]+24+Math.sin(clock*2.5)*4; weight(x,y,1);
+    ctx.save(); ctx.font = "11px system-ui"; ctx.textAlign = "center"; ctx.fillStyle = "#cfc8ff"; ctx.fillText(`OBSIDIAN WEIGHT ${index+1}/7`, x, y-36); ctx.restore(); }
+  if (L.cp) { const [x,y] = L.cp, lit = !!cp;
+    ctx.save(); ctx.shadowColor = "#ffd36e"; ctx.shadowBlur = lit ? 24 : 4;
+    ctx.fillStyle = lit ? "rgba(255,220,150,.3)" : "rgba(255,255,255,.08)"; ctx.fillRect(x-3,y-70,6,70);
+    disc(x, y-74, 7+Math.sin(clock*4), lit ? "#ffe9a8" : "#7a6488"); ctx.restore(); }
+  ctx.save(); ctx.font = "15px system-ui"; ctx.textAlign = "center"; ctx.shadowColor = "#000"; ctx.shadowBlur = 6;
+  for (const [x,y,t] of TIPS[index] || []) { ctx.globalAlpha = Math.max(0, Math.min(1, (420-Math.abs(s.cx-x))/150)); ctx.fillStyle = "#fff4e8"; ctx.fillText(t, x, y+Math.sin(clock*2)*3); }
+  ctx.restore();
+};
+/* sprites */
+let trail = [], frames = 0, lastT = 0, lastPuff = 0, scarf = [], smoke = [], lastShape = "S";
+function body(x, f, sx, sy, real) {
+  const bob = Math.abs(s.vx) < 5 && s.ground ? Math.sin(clock*3)*1.5 : 0, w = 28*sx, h = 28*sy - bob;
+  const neck = [x - s.face*7, f - h*.42], dt = Math.min(.033, Math.max(0, clock-lastT)); lastT = clock;
+  if (!scarf.length || Math.hypot(scarf[0].x-neck[0], scarf[0].y-neck[1]) > 60) scarf = Array.from({length:6}, (_,i) => ({x:neck[0]-s.face*i*5, y:neck[1], px:neck[0]-s.face*i*5, py:neck[1]}));
+  Object.assign(scarf[0], {x:neck[0], y:neck[1]});
+  for (let i = 1; i < 6; i++) { const p = scarf[i], a = scarf[i-1];
+    if (dt) { const vx = (p.x-p.px)*.88, vy = (p.y-p.py)*.88; p.px = p.x; p.py = p.y;
+      p.x += vx - s.face*25*dt*dt*i*4; p.y += vy + 320*dt*dt + Math.sin(clock*4-i*.9)*dt*5; }
+    const d = Math.hypot(p.x-a.x, p.y-a.y) || 1; p.x = a.x+(p.x-a.x)*5/d; p.y = a.y+(p.y-a.y)*5/d; }
+  const side = k => scarf.map((p,i) => { const a = scarf[Math.max(0,i-1)], b = scarf[Math.min(5,i+1)], n = Math.hypot(b.x-a.x, b.y-a.y) || 1, w = 3.6*(1-i/5)*k;
+    return [p.x-(b.y-a.y)/n*w, p.y+(b.x-a.x)/n*w]; });
+  const curve = q => { for (let i = 1; i < q.length-1; i++) ctx.quadraticCurveTo(q[i][0], q[i][1], (q[i][0]+q[i+1][0])/2, (q[i][1]+q[i+1][1])/2); ctx.lineTo(...q[q.length-1]); };
+  const up = side(1), low = side(-1).reverse();
+  ctx.fillStyle = "#b9b6c6"; ctx.beginPath(); ctx.moveTo(...up[0]); curve(up); curve(low); ctx.fill();
+  ctx.fillStyle = real ? "#dedbf5" : "#fffaf2"; ctx.beginPath();
+  ctx.moveTo(x-w/2, f); ctx.lineTo(x-w/2, f-h*.55); ctx.quadraticCurveTo(x-w/2, f-h, x, f-h);
+  ctx.quadraticCurveTo(x+w/2, f-h, x+w/2, f-h*.55); ctx.lineTo(x+w/2, f); ctx.fill();
+  if (real) { ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.stroke(); }
+  ctx.fillStyle = "#1c1030"; for (const e of [-5,5]) ctx.fillRect(x+e+s.face*3-2, f-h*.62, 3.5, 7);
+}
+drawPlayer = () => {
+  if (dead > 0) return;
+  if (s.boss && s.boss.warnDark > 0) { ctx.strokeStyle = "#8f86d8"; ctx.lineWidth = 2;
+    const [x,y] = bodyOf(L,s); ctx.strokeRect(x-20, y-34, 40, 40); }
+  if (s.shaded) return body(s.cx, s.by, sq.x, sq.y, true);
+  ctx.save(); ctx.globalAlpha = .9; body(s.cx-ghost[0], s.by-ghost[1], sq.x, sq.y); ctx.restore();
+  const w = size[0]*sq.x, h = size[1]*sq.y, x = s.cx-w/2, y = s.by-h;
+  if (s.shape !== lastShape) { lastShape = s.shape; burst(s.cx, s.by-h/2, 22, "#000", 160, 0); }
+  const last = trail[trail.length-1];
+  if (last && Math.hypot(last[0]-x, last[1]-y) > 100) trail = [];
+  if (++frames % 3 === 0 || !trail.length) { trail.push([x,y,w,h]); if (trail.length > 5) trail.shift(); }
+  trail.slice(0,-1).forEach((g,i,a) => { ctx.fillStyle = `rgba(46,47,110,${.6*(i+1)/(a.length+1)})`; ctx.fillRect(...g); });
+  ctx.fillStyle = "#000"; ctx.fillRect(x,y,w,h); ctx.strokeStyle = "#ffba8c"; ctx.lineWidth = 1.2; ctx.strokeRect(x,y,w,h);
+  ctx.save(); ctx.shadowColor = "#ffd36e"; ctx.shadowBlur = 10;
+  const gap = Math.min(5, w/4); for (const e of [-gap,gap]) disc(s.cx+e+s.face*2, y+Math.min(h/2,12), 2.3, "#ffe9a8");
+  ctx.restore();
+};
+/* intro */
+const render0 = render;
+render = () => {
+  if (mode !== "title" && mode !== "intro") return render0();
+  ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
+  const g = ctx.createLinearGradient(0,0,0,H); ["#21163f","#8a3d63","#f3a366"].forEach((c,i) => g.addColorStop(i/2,c));
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  const k = clock*.25 % Math.PI, x = 480-Math.cos(k)*420, y = 420-Math.sin(k)*340;
+  disc(x,y,60,"rgba(255,220,170,.25)"); disc(x,y,28,"#fff1cf");
+  ruins(clock*8); ruins(clock*18+90);
+  ctx.fillStyle = "#000"; ctx.beginPath(); ctx.moveTo(130,500); ctx.lineTo(160,500); ctx.lineTo(160+(480-x)*.3,540); ctx.lineTo(130+(480-x)*.3,540); ctx.fill();
+  s.face = 1; body(145,500,1,1);
+  if (mode !== "intro") return;
+  const t = clock-introAt, n = Math.floor(t/BEAT), u = t%BEAT;
+  if (n > 3) return done();
+  cutscene(n, u);
+};
+const BEAT = 4.6, CAPS = ["The Sun-Eye burned too bright and hollowed the world.", "Your body is just light now—weightless and false.", "Only your shadow still remembers gravity.", "Carry the 7 Obsidian Weights. Drag the Sun back down."];
+let introAt = 0, fadeAt = -9;
+const done = () => { fadeAt = clock; startGame(0); };
+const ease = v => { v = Math.max(0, Math.min(1, v)); return v*v*(3-2*v); };
+function weight(x,y,k) {
+  ctx.save(); ctx.translate(x,y); ctx.scale(k,k); ctx.shadowColor = "#8f7bff"; ctx.shadowBlur = 22;
+  ctx.fillStyle = "#0d0718"; ctx.strokeStyle = "#a996ff"; ctx.lineWidth = 2; ctx.beginPath();
+  [[-7,-22],[7,-22],[17,12],[8,23],[-8,23],[-17,12]].forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0,3,6,0,7); ctx.stroke(); ctx.restore();
+}
+function eye(x,y,open) {
+  ctx.fillStyle = "#ffd36e"; ctx.beginPath(); ctx.moveTo(x-70,y); ctx.quadraticCurveTo(x,y-65*open,x+70,y); ctx.quadraticCurveTo(x,y+65*open,x-70,y); ctx.fill();
+  disc(x,y,18*open,"#1a0b2b");
+}
+function warden(x,f) {
+  ctx.fillStyle = "#fffaf2"; disc(x,f-92,20,"#fffaf2"); ctx.beginPath(); ctx.moveTo(x-34,f); ctx.quadraticCurveTo(x-28,f-80,x,f-78); ctx.quadraticCurveTo(x+28,f-80,x+34,f); ctx.fill();
+}
+function cutscene(n,u) {
+  ctx.save(); ctx.fillStyle = "#120a22"; ctx.fillRect(0,0,W,H);
+  const floor = 390;
+  if (n === 0) {
+    const crack = ease((u-1)/.8);
+    ctx.strokeStyle = "#ffd36e"; ctx.lineWidth = 9;
+    for (const k of [0,1]) { ctx.beginPath(); ctx.arc(480+(k?-1:1)*crack*60, 220, 90, Math.PI*(k+.52), Math.PI*(k+1.48)); ctx.globalAlpha = 1-crack*.6; ctx.stroke(); }
+    ctx.globalAlpha = 1;
+    if (crack) { for (let i = 0; i < 3; i++) { const p = (u*.7+i/3)%1; ctx.strokeStyle = `rgba(255,220,150,${(1-p)*crack})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(480,220,40+p*420,0,7); ctx.stroke(); }
+      disc(480,220,120*crack,"rgba(255,230,170,.25)"); eye(480,220,crack); }
+  } else {
+    ctx.fillStyle = "#2b1d3d"; ctx.fillRect(0,floor,W,H-floor);
+  }
+  if (n === 1) {
+    ctx.fillStyle = "#000"; ctx.fillRect(445,floor-4,70,6);
+    ctx.globalAlpha = .55+Math.sin(u*23)*.12*Math.sin(u*7); ctx.shadowColor = "#fff0d8"; ctx.shadowBlur = 30; warden(480, floor-ease(u/3)*45);
+  }
+  if (n === 2) {
+    const w = 90+Math.sin(u*1.8)*65, height = 3600/w;
+    ctx.globalAlpha = .3; warden(480, floor-45); ctx.globalAlpha = 1;
+    ctx.fillStyle = "#2e2f6e"; ctx.shadowColor = "#6d6fe0"; ctx.shadowBlur = 24; ctx.fillRect(480-w/2, floor-height, w, height);
+    ctx.shadowBlur = 0;
+    for (let i = 0; i < 3; i++) { const p = (u*.8+i/3)%1; ctx.strokeStyle = `rgba(140,140,255,${1-p})`; ctx.lineWidth = 4*(1-p)+1; ctx.beginPath(); ctx.ellipse(480,floor+6,40+p*360,6+p*40,0,0,7); ctx.stroke(); }
+  }
+  if (n === 3) {
+    const sy = 110+ease((u-1.2)/2.5)*120;
+    for (let i = 0; i < 7; i++) { const a = Math.PI*(.1+i*.8/6), x = 480-Math.cos(a)*330, y = 210+Math.sin(a)*150, k = ease(u*2-i*.25);
+      if (!k) continue; ctx.strokeStyle = `rgba(169,150,255,${.45*k})`; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(480,sy); ctx.stroke(); weight(x,y,k); }
+    disc(480,sy,75,"rgba(255,220,150,.25)"); eye(480,sy,.8);
+  }
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  const words = CAPS[n].split(" "); ctx.font = "22px Georgia, serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  let x = 480-ctx.measureText(CAPS[n]).width/2;
+  words.forEach((word,i) => { ctx.fillStyle = `rgba(255,244,232,${ease((u-.3-i*.22)/.3)})`; ctx.fillText(word,x,465); x += ctx.measureText(word+" ").width; });
+  ctx.font = "11px system-ui"; ctx.textAlign = "center"; ctx.fillStyle = "rgba(255,244,232,.5)"; ctx.fillText("SPACE / ENTER / TAP TO SKIP", 480, 520);
+  ctx.fillStyle = `rgba(18,10,34,${Math.max(1-u/.5, (u-BEAT+.6)/.6, 0)})`; ctx.fillRect(0,0,W,H); ctx.restore();
+}
+const WHISPERS = {0:[520,180,"THE FIRST WARDEN FELL HERE."], 2:[690,170,"IT SEES THE LIGHT. HIDE IN THE DARK."], 4:[560,230,"THE BODY FORGETS. THE SHADOW REMEMBERS."], 6:[480,240,"SEVEN WEIGHTS. ONE ECLIPSE. PULL IT DOWN."]};
+const render1 = render;
+render = () => { render1(); const a = 1-(clock-fadeAt); if (mode === "play" && a > 0) { ctx.fillStyle = `rgba(18,10,34,${a})`; ctx.fillRect(0,0,W,H); } };
+const intro = () => { initAudio(); mode = "intro"; introAt = clock; $("title").classList.add("hidden"); document.activeElement && document.activeElement.blur(); };
+$("play").onclick = intro;
+addEventListener("keydown", e => {
+  if ((mode !== "title" && mode !== "intro") || (e.code !== "Space" && e.code !== "Enter")) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (!e.repeat) mode === "title" ? intro() : done();
+}, true);
+canvas.addEventListener("pointerdown", e => { if (mode === "intro") { e.stopImmediatePropagation(); done(); } });
+const title = $("title"); title.style.background = "rgba(16,9,26,.3)"; title.style.backdropFilter = "none";
+title.querySelector("p").textContent = "Your body lies. Your shadow is real.";
+/* music: D minor pad, echoing bells, pulse */
+let bus, echo, next = 0, step_ = 0;
+const CHORDS = [[146.83,174.61,220],[116.54,146.83,174.61],[98,116.54,146.83],[110,130.81,164.81]];
+function voice(type, f, t, vol, attack, dur, out, f1, cents = 0) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f,t); o.detune.value = cents; if (f1) o.frequency.exponentialRampToValueAtTime(f1, t+dur);
+  g.gain.setValueAtTime(.0001,t); g.gain.exponentialRampToValueAtTime(vol, t+attack); g.gain.exponentialRampToValueAtTime(.0001, t+dur);
+  o.connect(g).connect(out); o.start(t); o.stop(t+dur+.05);
+}
+setInterval(() => {
+  if (!actx) return;
+  if (!bus) { bus = actx.createGain(); bus.connect(actx.destination);
+    echo = actx.createGain(); const d = actx.createDelay(), fb = actx.createGain(); d.delayTime.value = .375; fb.gain.value = .42;
+    echo.connect(bus); echo.connect(d); d.connect(fb).connect(d); d.connect(bus); }
+  const now = actx.currentTime;
+  bus.gain.setTargetAtTime(muted ? 0 : 1, now, .05);
+  if (next < now) next = now+.05;
+  while (next < now+.3) {
+    const t = next, i = step_++, chord = CHORDS[(i>>4)%4], boss = mode === "play" && !!s.boss;
+    if (i%16 === 0) { const lp = actx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 650; lp.connect(bus);
+      for (const f of chord) for (const c of [-9,9]) voice("sawtooth", f, t, .008, 1.6, 5, lp, 0, c); }
+    if (i%2 === 0 && Math.random() < .45) { const o = L.suns[s.sun].o, f = chord[(i/2 + s.sun)%3]*4;
+      voice("sine", f, t, .028, .01, 1.4, echo, 0, Math.atan2(o[1],o[0])*12); voice("sine", f*3, t, .004, .01, .5, echo); }
+    if (mode === "play" && (boss || i%2 === 0)) voice("sine", 73.4, t, boss ? (i%2 ? .05 : .1) : .015+index*.009, .01, .22, bus, 40);
+    next += .25;
+  }
+}, 100);
+})();
+</script>
+</body>
+</html>
